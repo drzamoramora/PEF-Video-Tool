@@ -6,6 +6,8 @@ A desktop tool (built for Windows, runs on macOS/Linux too) for recording
 short clips from a connected USB camera, reviewing them before saving, and
 organizing them into folders by name.
 
+This tool was built to record videos for the research paper "A Physics-Informed Edge Framework for Explainable Markerless Fall Detection Using MediaPipe Landmarks" being developed at ULACIT
+
 ## Features
 
 - Live preview of the connected USB camera.

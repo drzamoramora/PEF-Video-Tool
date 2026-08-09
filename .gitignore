@@ -216,3 +216,21 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# PEF-Video-Tool recorded output
+/recordings/
+*.mp4
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+Icon?
+
+# Claude Code
+.claude/
+.claude.json
+.mcp.json

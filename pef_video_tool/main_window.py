@@ -13,6 +13,8 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QIntValidator, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
+    QCheckBox,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
@@ -20,6 +22,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QSlider,
     QSpinBox,
     QVBoxLayout,
@@ -29,6 +32,9 @@ from PySide6.QtWidgets import (
 DEFAULT_OUTPUT_DIR = Path.cwd() / "recordings"
 DEFAULT_FPS = 30.0
 TIMER_INTERVAL_MS = 33  # ~30 FPS UI/capture loop
+COUNTDOWN_SECONDS = 5
+QUALITY_720P = (1280, 720)
+QUALITY_1080P = (1920, 1080)
 
 
 def format_time(seconds: float) -> str:
@@ -39,6 +45,7 @@ def format_time(seconds: float) -> str:
 
 class State(Enum):
     IDLE = auto()
+    COUNTDOWN = auto()
     RECORDING = auto()
     REVIEW = auto()
 
@@ -59,12 +66,14 @@ class MainWindow(QWidget):
         self.frame_w = 640
         self.frame_h = 480
         self.fps = DEFAULT_FPS
+        self.supports_1080p = False
 
         self.is_playing = False
         self.frames_written = 0
         self.playback_total_frames = 0
         self._user_scrubbing = False
         self._resume_after_scrub = False
+        self.countdown_remaining = 0
 
         self._build_ui()
         self.update_controls()
@@ -73,6 +82,9 @@ class MainWindow(QWidget):
         self.timer.timeout.connect(self.on_timer)
         self.open_camera(self.camera_index_spin.value())
         self.timer.start(TIMER_INTERVAL_MS)
+
+        self.countdown_timer = QTimer(self)
+        self.countdown_timer.timeout.connect(self.on_countdown_tick)
 
     # ------------------------------------------------------------------ UI
 
@@ -123,6 +135,22 @@ class MainWindow(QWidget):
         camera_row.addStretch(1)
         layout.addLayout(camera_row)
 
+        # Recording quality
+        quality_row = QHBoxLayout()
+        quality_row.addWidget(QLabel("Recording quality:"))
+        self.quality_720_radio = QRadioButton("720p")
+        self.quality_1080_radio = QRadioButton("1080p")
+        self.quality_720_radio.setChecked(True)
+        self.quality_group = QButtonGroup(self)
+        self.quality_group.addButton(self.quality_720_radio)
+        self.quality_group.addButton(self.quality_1080_radio)
+        quality_row.addWidget(self.quality_720_radio)
+        quality_row.addWidget(self.quality_1080_radio)
+        quality_row.addStretch(1)
+        layout.addLayout(quality_row)
+        self.quality_720_radio.toggled.connect(self.on_quality_changed)
+        self.quality_1080_radio.toggled.connect(self.on_quality_changed)
+
         # Recording controls
         record_row = QHBoxLayout()
         self.record_btn = QPushButton("Record")
@@ -140,6 +168,15 @@ class MainWindow(QWidget):
         record_row.addWidget(self.seconds_edit)
         record_row.addStretch(1)
         layout.addLayout(record_row)
+
+        timer_row = QHBoxLayout()
+        self.timer_checkbox = QCheckBox("Timer")
+        self.timer_checkbox.setToolTip(
+            f"Count down {COUNTDOWN_SECONDS} seconds (with a beep each second) before recording starts."
+        )
+        timer_row.addWidget(self.timer_checkbox)
+        timer_row.addStretch(1)
+        layout.addLayout(timer_row)
 
         # Review / save controls
         save_group = QGroupBox("Review && Save")
@@ -186,23 +223,49 @@ class MainWindow(QWidget):
         if not capture.isOpened():
             self.set_status(f"Could not open camera index {index}.", error=True)
             self.capture = None
+            self.supports_1080p = False
+            self.update_controls()
             return False
 
-        width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)) or 640
-        height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 480
-        fps = capture.get(cv2.CAP_PROP_FPS)
-
         self.capture = capture
-        self.frame_w = width
-        self.frame_h = height
-        self.fps = fps if fps and fps > 1 else DEFAULT_FPS
-        self.set_status(f"Camera {index} connected ({width}x{height} @ {self.fps:.0f}fps).")
+        self.supports_1080p = self._probe_1080p_support(capture)
+        if not self.supports_1080p and self.quality_1080_radio.isChecked():
+            self.quality_720_radio.setChecked(True)
+        self._apply_selected_quality()
+        self.update_controls()
+        self.set_status(f"Camera {index} connected ({self.frame_w}x{self.frame_h} @ {self.fps:.0f}fps).")
         return True
+
+    def _probe_1080p_support(self, capture: cv2.VideoCapture) -> bool:
+        width, height = QUALITY_1080P
+        capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        actual_w = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+        actual_h = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        return actual_w == width and actual_h == height
+
+    def _apply_selected_quality(self) -> None:
+        if self.capture is None:
+            return
+        width, height = QUALITY_1080P if self.quality_1080_radio.isChecked() else QUALITY_720P
+        self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        fps = self.capture.get(cv2.CAP_PROP_FPS)
+        self.frame_w = int(self.capture.get(cv2.CAP_PROP_FRAME_WIDTH)) or width
+        self.frame_h = int(self.capture.get(cv2.CAP_PROP_FRAME_HEIGHT)) or height
+        self.fps = fps if fps and fps > 1 else DEFAULT_FPS
+
+    def on_quality_changed(self, checked: bool) -> None:
+        if not checked:
+            return
+        self._apply_selected_quality()
+        label = "1080p" if self.quality_1080_radio.isChecked() else "720p"
+        self.set_status(f"Recording quality set to {label} ({self.frame_w}x{self.frame_h}).")
 
     # ---------------------------------------------------------------- timer
 
     def on_timer(self) -> None:
-        if self.state in (State.IDLE, State.RECORDING):
+        if self.state in (State.IDLE, State.COUNTDOWN, State.RECORDING):
             if self.capture is None:
                 return
             ok, frame = self.capture.read()
@@ -263,12 +326,43 @@ class MainWindow(QWidget):
             return
         self.seconds_limit = float(seconds_text)
 
+        if self.timer_checkbox.isChecked():
+            self.start_countdown()
+        else:
+            self.start_recording_now()
+
+    def start_countdown(self) -> None:
+        self.countdown_remaining = COUNTDOWN_SECONDS
+        self.state = State.COUNTDOWN
+        self.beep()
+        self.set_status(f"Recording starts in {self.countdown_remaining}…")
+        self.update_controls()
+        self.countdown_timer.start(1000)
+
+    def on_countdown_tick(self) -> None:
+        self.countdown_remaining -= 1
+        if self.countdown_remaining > 0:
+            self.beep()
+            self.set_status(f"Recording starts in {self.countdown_remaining}…")
+        else:
+            self.countdown_timer.stop()
+            self.start_recording_now()
+
+    def cancel_countdown(self) -> None:
+        self.countdown_timer.stop()
+        self.state = State.IDLE
+        self.set_status("Countdown cancelled.")
+        self.update_controls()
+
+    def start_recording_now(self) -> None:
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
         self.temp_video_path = Path(tempfile.gettempdir()) / f"pef_video_tool_{uuid.uuid4().hex}.mp4"
         writer = cv2.VideoWriter(str(self.temp_video_path), fourcc, self.fps, (self.frame_w, self.frame_h))
         if not writer.isOpened():
             self.set_status("Failed to start recording (could not open video writer).", error=True)
             self.temp_video_path = None
+            self.state = State.IDLE
+            self.update_controls()
             return
 
         self.writer = writer
@@ -279,15 +373,24 @@ class MainWindow(QWidget):
         self.update_controls()
 
     def on_stop_clicked(self) -> None:
-        if self.state != State.RECORDING:
-            return
-        self.stop_recording()
+        if self.state == State.COUNTDOWN:
+            self.cancel_countdown()
+        elif self.state == State.RECORDING:
+            self.stop_recording()
 
     def stop_recording(self) -> None:
         if self.writer is not None:
             self.writer.release()
             self.writer = None
+        self.double_beep()
         self.enter_review()
+
+    def beep(self) -> None:
+        QApplication.beep()
+
+    def double_beep(self) -> None:
+        self.beep()
+        QTimer.singleShot(150, self.beep)
 
     def enter_review(self) -> None:
         self.state = State.REVIEW
@@ -459,16 +562,20 @@ class MainWindow(QWidget):
 
     def update_controls(self) -> None:
         idle = self.state == State.IDLE
+        countdown = self.state == State.COUNTDOWN
         recording = self.state == State.RECORDING
         review = self.state == State.REVIEW
 
         self.record_btn.setEnabled(idle)
-        self.stop_btn.setEnabled(recording)
+        self.stop_btn.setEnabled(recording or countdown)
         self.save_btn.setEnabled(review)
         self.discard_btn.setEnabled(review)
         self.seconds_edit.setEnabled(idle)
+        self.timer_checkbox.setEnabled(idle)
         self.camera_index_spin.setEnabled(idle)
         self.reconnect_btn.setEnabled(idle)
+        self.quality_720_radio.setEnabled(idle)
+        self.quality_1080_radio.setEnabled(idle and self.supports_1080p)
         self.playback_slider.setEnabled(review)
         self.play_pause_btn.setEnabled(review)
         self.reset_btn.setEnabled(review)
@@ -477,6 +584,7 @@ class MainWindow(QWidget):
 
     def closeEvent(self, event) -> None:
         self.timer.stop()
+        self.countdown_timer.stop()
         if self.writer is not None:
             self.writer.release()
         self._release_playback()

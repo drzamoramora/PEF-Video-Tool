@@ -11,8 +11,15 @@ This tool was built to record videos for the research paper "A Physics-Informed 
 ## Features
 
 - Live preview of the connected USB camera.
+- **Recording quality** radio buttons for **720p** (preselected) or **1080p**.
+  1080p is automatically grayed out if the connected camera doesn't support it.
 - **Record** / **Stop** buttons to capture a clip.
 - **Video seconds** field auto-stops recording after the given number of seconds.
+- **Timer** checkbox: when checked, clicking **Record** counts down 5 seconds
+  before recording actually starts, beeping once per second (5, 4, 3, 2, 1) so
+  you have time to get in frame. A double beep marks the end of the recording.
+  These beeps are just an audible cue for self-recording — no audio is ever
+  captured into the saved video.
 - After stopping, the clip plays back in an embedded viewer so you can review
   it before deciding to keep it, with a progress bar (current / total time)
   plus **Play/Pause** and **Reset** buttons, and a draggable seek bar.
@@ -32,6 +39,7 @@ depends on which of three states the app is in:
 | State       | What the timer tick does                                                                 |
 | ----------- | ----------------------------------------------------------------------------------------- |
 | `IDLE`      | Reads a frame from the camera (`cv2.VideoCapture`) and displays it.                       |
+| `COUNTDOWN` | Same as `IDLE` (live preview keeps playing) while a separate 1-second timer beeps down.   |
 | `RECORDING` | Reads a frame, writes it to a temp `.mp4` via `cv2.VideoWriter`, and displays it.          |
 | `REVIEW`    | Reads a frame from the recorded temp file and displays it (unless playback is paused).    |
 
@@ -39,13 +47,23 @@ Step by step:
 
 1. **Capture** — On launch, [`open_camera()`](pef_video_tool/main_window.py)
    opens the selected camera index with OpenCV (DirectShow backend on
-   Windows, default backend elsewhere) and reads its native resolution/FPS.
-2. **Record** — Clicking **Record** validates the **Video seconds** field,
-   opens a `cv2.VideoWriter` pointed at a temp file in the OS temp directory
-   (`mp4v` codec), and switches state to `RECORDING`. Every tick writes the
+   Windows, default backend elsewhere). It then probes 1080p support by
+   requesting a 1920x1080 frame size and checking whether the camera actually
+   honors it; if not, the **1080p** radio button is disabled (and the
+   selection falls back to **720p** if it was chosen) so you can't pick a
+   resolution the camera can't deliver. The selected quality's resolution is
+   then applied and its actual reported width/height/FPS are read back.
+2. **Record** — Clicking **Record** validates the **Video seconds** field. If
+   **Timer** is checked, it switches to `COUNTDOWN` first: a 1-second
+   `QTimer` ticks 5 times, calling `QApplication.beep()` on each tick and
+   updating the status label, before handing off to the actual recording
+   start. Either way, recording opens a `cv2.VideoWriter` pointed at a temp
+   file in the OS temp directory (`mp4v` codec, video-only — no audio device
+   is ever opened) and switches state to `RECORDING`. Every tick writes the
    current camera frame to that file. The recording auto-stops once the
    elapsed time reaches **Video seconds**, or immediately when **Stop** is
-   clicked.
+   clicked (which also cancels an in-progress countdown). A double beep plays
+   as soon as recording stops, marking the end of the clip.
 3. **Review** — Stopping releases the writer and opens the temp file with a
    second `cv2.VideoCapture` for playback, switching state to `REVIEW`. The
    video auto-plays and loops; the **Play/Pause**, **Reset**, and seek-bar
@@ -144,10 +162,17 @@ deactivate
 ## Usage
 
 1. Launch the app; the live camera feed appears in the preview window.
-2. Set **Video seconds** (how long the recording should last before it
-   auto-stops) and, optionally, the **Output folder**.
-3. Click **Record** to start capturing. Click **Stop** at any time, or let it
-   auto-stop when the configured number of seconds elapses.
+2. Pick **Recording quality** (720p or 1080p — 1080p is only selectable if
+   the connected camera supports it), set **Video seconds** (how long the
+   recording should last before it auto-stops), and, optionally, the
+   **Output folder**. Check **Timer** if you
+   want a 5-second beeping countdown before recording starts (useful when
+   recording yourself).
+3. Click **Record** to start capturing (or start the countdown first, if
+   **Timer** is checked). Click **Stop** at any time — this cancels a
+   countdown in progress, or ends an active recording — or let it auto-stop
+   when the configured number of seconds elapses. A double beep confirms the
+   recording has ended.
 4. The recorded clip plays back on loop in the same viewer. Use **Play/Pause**
    to control playback, drag the progress bar to scrub to a specific point,
    or click **Reset** to jump back to the start and replay — review it before
